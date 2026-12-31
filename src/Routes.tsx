@@ -25,6 +25,7 @@ export function AppRoutes() {
       <Route path="/workflows/:workflowId" element={<WorkflowBuilder />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
       <Route path="/" element={<Navigate to="/notes" replace />} />
+      <Route path="*" element={<Navigate to="/notes" replace />} />
     </Routes>
   );
 }

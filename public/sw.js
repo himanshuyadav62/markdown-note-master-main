@@ -23,20 +23,18 @@ function openDB() {
 // Save todos to IndexedDB
 async function saveTodos(todos) {
   const db = await openDB();
-  const tx = db.transaction(STORE_NAME, 'readwrite');
-  const store = tx.objectStore(STORE_NAME);
-  
-  // Clear existing todos
-  await store.clear();
-  
-  // Add new todos
-  for (const todo of todos) {
-    await store.put(todo);
-  }
-  
   return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+
+    store.clear();
+    for (const todo of todos) {
+      store.put(todo);
+    }
+
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
   });
 }
 
@@ -58,16 +56,21 @@ async function checkOverdueTodos() {
   try {
     const todos = await getTodos();
     const now = Date.now();
-    const notifiedKey = 'notified_todos';
+    const notifiedKey = '/__todo-notifications-cache__/notified_todos';
     
     // Get list of already notified todo IDs
-    const notified = await self.caches.open('notifications-cache').then(cache => 
-      cache.match(notifiedKey).then(response => 
-        response ? response.json() : []
-      )
+    const cache = await self.caches.open('notifications-cache');
+    const response = await cache.match(notifiedKey);
+    const notified = response ? await response.json() : [];
+
+    // Prune IDs for todos that are no longer active & overdue
+    const activeOverdueIds = new Set(
+      todos
+        .filter((todo) => todo.dueDate && !todo.completed && !todo.deletedAt && todo.dueDate <= now)
+        .map((todo) => todo.id)
     );
-    
-    const newNotified = [...notified];
+    const prunedNotified = notified.filter((id) => activeOverdueIds.has(id));
+    const newNotified = [...prunedNotified];
     
     for (const todo of todos) {
       if (
@@ -75,7 +78,7 @@ async function checkOverdueTodos() {
         !todo.completed &&
         !todo.deletedAt &&
         todo.dueDate <= now &&
-        !notified.includes(todo.id)
+        !newNotified.includes(todo.id)
       ) {
         // Send notification
         await self.registration.showNotification('Todo Overdue!', {
@@ -94,9 +97,11 @@ async function checkOverdueTodos() {
       }
     }
     
-    // Save updated notified list
-    if (newNotified.length > notified.length) {
-      const cache = await self.caches.open('notifications-cache');
+    // Save updated notified list if anything changed
+    if (
+      newNotified.length !== notified.length ||
+      newNotified.some((id, index) => id !== notified[index])
+    ) {
       await cache.put(notifiedKey, new Response(JSON.stringify(newNotified)));
     }
   } catch (error) {
@@ -173,8 +178,3 @@ self.addEventListener('sync', (event) => {
     event.waitUntil(checkOverdueTodos());
   }
 });
-
-// Periodic check (runs when service worker wakes up)
-setInterval(() => {
-  checkOverdueTodos();
-}, 60000); // Check every minute when active
