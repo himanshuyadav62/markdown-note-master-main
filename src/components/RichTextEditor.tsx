@@ -23,6 +23,22 @@ import {
   ImageIcon
 } from '@phosphor-icons/react';
 import { useEffect } from 'react';
+import { toast } from 'sonner';
+
+const ALLOWED_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
+
+function isSafeLinkUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith('/') || trimmed.startsWith('#')) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return ALLOWED_LINK_PROTOCOLS.has(parsed.protocol);
+  } catch {
+    return false;
+  }
+}
 
 interface RichTextEditorProps {
   content: string;
@@ -113,13 +129,19 @@ export function RichTextEditor({ content, onChange, placeholder }: Readonly<Rich
       attributes: {
         class: 'prose prose-sm max-w-none focus:outline-none'
       },
-      handlePaste: (view, event) => {
-        event.preventDefault();
-        return handleImagePaste(editor, event.clipboardData?.items);
+      handlePaste: (_view, event) => {
+        const handled = handleImagePaste(editor, event.clipboardData?.items);
+        if (handled) {
+          event.preventDefault();
+        }
+        return handled;
       },
       handleDrop: (view, event) => {
-        event.preventDefault();
-        return handleImageDrop(view, editor, event.dataTransfer?.files, event.clientX, event.clientY);
+        const handled = handleImageDrop(view, editor, event.dataTransfer?.files, event.clientX, event.clientY);
+        if (handled) {
+          event.preventDefault();
+        }
+        return handled;
       }
     },
     onUpdate: ({ editor }) => {
@@ -163,12 +185,18 @@ export function RichTextEditor({ content, onChange, placeholder }: Readonly<Rich
       return;
     }
 
-    if (url === '') {
+    const trimmedUrl = url.trim();
+    if (trimmedUrl === '') {
       editor.chain().focus().extendMarkRange('link').unsetLink().run();
       return;
     }
 
-    editor.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
+    if (!isSafeLinkUrl(trimmedUrl)) {
+      toast.error('Please enter a valid http, https, mailto, tel, or relative URL.');
+      return;
+    }
+
+    editor.chain().focus().extendMarkRange('link').setLink({ href: trimmedUrl }).run();
   };
 
   const renderFormattingToolbar = () => (

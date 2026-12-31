@@ -118,16 +118,19 @@ export function AttachmentManager({ attachments, onAdd, onRemove }: AttachmentMa
     if (attachment.type.startsWith('image/')) {
       setPreviewAttachment(attachment);
     } else if (attachment.type === 'application/pdf') {
-      window.open(attachment.data, '_blank');
+      window.open(attachment.data, '_blank', 'noopener,noreferrer');
     } else if (attachment.type.startsWith('text/')) {
       fetch(attachment.data)
         .then(res => res.blob())
         .then(blob => blob.text())
         .then(text => {
-          const newWindow = window.open();
-          if (newWindow) {
-            newWindow.document.write(`<pre>${text}</pre>`);
-          }
+          const textBlob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+          const blobUrl = URL.createObjectURL(textBlob);
+          window.open(blobUrl, '_blank', 'noopener,noreferrer');
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+        })
+        .catch(() => {
+          toast.error(`Failed to preview ${attachment.name}`);
         });
     } else {
       downloadAttachment(attachment);
