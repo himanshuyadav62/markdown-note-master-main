@@ -14,15 +14,20 @@ export function WorkflowsHome() {
 
   const sorted = useMemo(() => [...workflows].sort((a, b) => b.updatedAt - a.updatedAt), [workflows]);
 
-  const createWorkflow = () => {
+  const createWorkflow = async () => {
     const name = newName.trim();
     if (!name) return;
     const id = crypto.randomUUID();
     const now = Date.now();
-    setWorkflows((arr) => [{
+    await setWorkflows((arr) => [{
       id,
       name,
-      data: null,
+      data: {
+        meta: { title: name, summary: '', tags: [] },
+        nodes: [],
+        edges: [],
+        lastSaved: now
+      },
       createdAt: now,
       updatedAt: now,
       todos: []

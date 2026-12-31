@@ -82,11 +82,9 @@ export function NoteLinkDialog({ open, onOpenChange, notes, selectedNoteIds, onS
             ) : (
               <div className="space-y-3">
                 {filteredNotes.map(note => (
-                  <button
+                  <label
                     key={note.id}
-                    type="button"
                     className="w-full flex items-start gap-3 p-3 rounded-lg hover:bg-accent/10 cursor-pointer text-left"
-                    onClick={() => handleToggleNote(note.id)}
                   >
                     <Checkbox
                       checked={tempSelectedIds.includes(note.id)}
@@ -99,7 +97,7 @@ export function NoteLinkDialog({ open, onOpenChange, notes, selectedNoteIds, onS
                         {note.content.replace(/<[^>]*>/g, '').substring(0, 100)}
                       </p>
                     </div>
-                  </button>
+                  </label>
                 ))}
               </div>
             )}

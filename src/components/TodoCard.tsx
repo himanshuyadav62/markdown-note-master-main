@@ -297,11 +297,9 @@ export function TodoCard({ todo, groups, onToggle, onDelete, onLinkNotes, onView
                   ) : (
                     <div className="space-y-2">
                       {groups.map(group => (
-                        <button
+                        <label
                           key={group.id}
                           className="flex items-center gap-2 p-2 rounded-md hover:bg-muted cursor-pointer transition-colors w-full text-left"
-                          onClick={() => onToggleGroup(group.id)}
-                          type="button"
                         >
                           <Checkbox
                             checked={(todo.groupIds || []).includes(group.id)}
@@ -312,7 +310,7 @@ export function TodoCard({ todo, groups, onToggle, onDelete, onLinkNotes, onView
                             style={{ backgroundColor: group.color }}
                           />
                           <span className="text-sm flex-1">{group.name}</span>
-                        </button>
+                        </label>
                       ))}
                     </div>
                   )}

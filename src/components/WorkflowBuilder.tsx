@@ -334,12 +334,12 @@ export function WorkflowBuilder() {
       const summaries = summariesRaw ? JSON.parse(summariesRaw) : [];
       const summary = summaries.find((s: any) => s.id === id);
       
-      if (!workflowData || !summary) return null;
+      if (!summary) return null;
 
       return {
         id,
         name: summary.name,
-        data: JSON.parse(workflowData),
+        data: workflowData ? JSON.parse(workflowData) : null,
         createdAt: summary.createdAt || Date.now(),
         updatedAt: summary.updatedAt || Date.now(),
         todos: summary.todos || [],
@@ -426,6 +426,10 @@ export function WorkflowBuilder() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(initialState.nodes[0]?.id ?? null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [meta, setMeta] = useState<WorkflowMeta>(initialState.meta);
+  const [metaTagsInput, setMetaTagsInput] = useState<string>(initialState.meta.tags.join(', '));
+  const [selectedNodeTagsInput, setSelectedNodeTagsInput] = useState<string>(
+    initialState.nodes[0]?.data.tags.join(', ') ?? ''
+  );
   const [isInitialized, setIsInitialized] = useState(false);
   const [newNodeDraft, setNewNodeDraft] = useState({
     title: 'New node',
@@ -455,7 +459,7 @@ export function WorkflowBuilder() {
         name: meta.title || 'Untitled Workflow',
         data: sanitizedState,
         todos: workflowTodos,
-        createdAt: Date.now(),
+        createdAt: existingWorkflow?.createdAt ?? loadedWorkflow?.createdAt ?? now,
         updatedAt: now
       };
 
@@ -466,7 +470,7 @@ export function WorkflowBuilder() {
       }
       return [...(list || []), baseWorkflow];
     },
-    [workflowId, meta.title]
+    [workflowId, meta.title, loadedWorkflow?.createdAt]
   );
 
   const defaultEdgeOptions = useMemo(() => ({
@@ -484,17 +488,30 @@ export function WorkflowBuilder() {
   useEffect(() => {
     if (!isLoadingWorkflow && loadedWorkflow?.data) {
       const data = loadedWorkflow.data as WorkflowState;
-      setMeta(data.meta || { title: loadedWorkflow.name || 'Untitled Workflow', summary: '', tags: [] });
+      const nextMeta = data.meta || { title: loadedWorkflow.name || 'Untitled Workflow', summary: '', tags: [] };
+      setMeta(nextMeta);
+      setMetaTagsInput((nextMeta.tags || []).join(', '));
       setNodes(data.nodes || []);
       setEdges(data.edges || []);
       setWorkflowState(data);
+    } else if (!isLoadingWorkflow && loadedWorkflow) {
+      const nextMeta = { title: loadedWorkflow.name || 'Untitled Workflow', summary: '', tags: [] };
+      setMeta(nextMeta);
+      setMetaTagsInput('');
+      setNodes([]);
+      setEdges([]);
     } else if (!isLoadingWorkflow && !loadedWorkflow) {
       // New workflow - keep empty state
       setMeta({ title: 'Untitled Workflow', summary: '', tags: [] });
+      setMetaTagsInput('');
       setNodes([]);
       setEdges([]);
     }
   }, [loadedWorkflow, isLoadingWorkflow, setNodes, setEdges]);
+
+  useEffect(() => {
+    setSelectedNodeTagsInput(selectedNode ? (selectedNode.data.tags || []).join(', ') : '');
+  }, [selectedNodeId]);
 
   // Persist workflow state and update last saved timestamp
   useEffect(() => {
@@ -839,8 +856,11 @@ export function WorkflowBuilder() {
                   className="min-h-[80px]"
                 />
                 <Input
-                  value={meta.tags.join(', ')}
-                  onChange={(e) => setMeta((m) => ({ ...m, tags: parseTags(e.target.value) }))}
+                  value={metaTagsInput}
+                  onChange={(e) => {
+                    setMetaTagsInput(e.target.value);
+                    setMeta((m) => ({ ...m, tags: parseTags(e.target.value) }));
+                  }}
                   placeholder="Tags (comma separated)"
                 />
                 <div className="flex flex-wrap gap-1">
@@ -948,8 +968,11 @@ export function WorkflowBuilder() {
                       placeholder="Owner"
                     />
                     <Input
-                      value={selectedNode.data.tags.join(', ')}
-                      onChange={(e) => updateSelectedNode({ tags: parseTags(e.target.value) })}
+                      value={selectedNodeTagsInput}
+                      onChange={(e) => {
+                        setSelectedNodeTagsInput(e.target.value);
+                        updateSelectedNode({ tags: parseTags(e.target.value) });
+                      }}
                       placeholder="Tags"
                     />
                     <div className="space-y-2">
