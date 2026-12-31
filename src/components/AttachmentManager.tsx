@@ -67,7 +67,7 @@ export function AttachmentManager({ attachments, onAdd, onRemove }: AttachmentMa
           data,
           uploadedAt: Date.now()
         });
-      } catch (error) {
+      } catch {
         toast.error(`Failed to upload ${file.name}`);
       }
     }
