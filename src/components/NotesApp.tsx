@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
-import { PlusIcon, MagnifyingGlassIcon, TrashIcon, ArrowCounterClockwiseIcon, NotePencilIcon } from '@phosphor-icons/react';
+import { PlusIcon, MagnifyingGlassIcon, TrashIcon, ArrowCounterClockwiseIcon, NotePencilIcon, SidebarSimpleIcon } from '@phosphor-icons/react';
 import { NoteCard } from '@/components/NoteCard';
 import { RichTextEditor } from '@/components/RichTextEditor';
 import { AttachmentManager } from '@/components/AttachmentManager';
@@ -28,7 +28,7 @@ export function NotesApp() {
   const [editContent, setEditContent] = useState('');
   const [isRecycleBinOpen, setIsRecycleBinOpen] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'pending' | 'saving' | 'error'>('saved');
-  const [isSidebarVisible] = useState(true);
+  const [isSidebarVisible, setIsSidebarVisible] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(320);
   const [attachmentHeight, setAttachmentHeight] = useState(240);
   const isResizing = useRef(false);
@@ -397,7 +397,18 @@ export function NotesApp() {
         <main className="flex-1 flex flex-col bg-background overflow-hidden">
           <div className="border-b border-border px-6 py-4 bg-card/30 shrink-0">
             <div className="flex items-center justify-between">
-              <h1 className="text-2xl font-bold">Notes</h1>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setIsSidebarVisible(prev => !prev)}
+                  aria-label={isSidebarVisible ? 'Hide notes sidebar' : 'Show notes sidebar'}
+                  title={isSidebarVisible ? 'Hide sidebar' : 'Show sidebar'}
+                >
+                  <SidebarSimpleIcon size={20} aria-hidden="true" />
+                </Button>
+                <h1 className="text-2xl font-bold">Notes</h1>
+              </div>
               <div className="flex items-center gap-2">
                 <Sheet open={isRecycleBinOpen} onOpenChange={setIsRecycleBinOpen}>
                   <SheetTrigger asChild>
@@ -499,9 +510,21 @@ export function NotesApp() {
                       placeholder="Note title..."
                       className="text-xl font-semibold border-0 bg-transparent px-2 focus-visible:ring-0 focus-visible:ring-offset-0"
                     />
-                    <Badge variant={saveStatus === 'error' ? 'destructive' : 'secondary'} className="whitespace-nowrap">
-                      {saveStatus === 'saved' ? 'Saved' : saveStatus === 'error' ? 'Save failed' : 'Saving…'}
-                    </Badge>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Badge variant={saveStatus === 'error' ? 'destructive' : 'secondary'} className="whitespace-nowrap">
+                        {saveStatus === 'saved' ? 'Saved' : saveStatus === 'error' ? 'Save failed' : 'Saving…'}
+                      </Badge>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => deleteNote(selectedNoteId)}
+                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                        aria-label="Delete note"
+                        title="Move note to recycle bin"
+                      >
+                        <TrashIcon size={18} aria-hidden="true" />
+                      </Button>
+                    </div>
                 </div>
               </div>
 

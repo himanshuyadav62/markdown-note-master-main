@@ -16,8 +16,6 @@ import { LinkedNotesView } from '@/components/LinkedNotesView';
 import { NotePreviewPanel } from '@/components/NotePreviewPanel';
 import { Todo, TodoGroup } from '@/lib/types';
 import { useTodoGroups, useNotes, useTodos } from '@/hooks/use-data-sync';
-import { useAuth } from '@/providers/AuthProvider';
-import { supabase } from '@/lib/supabaseClient';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
@@ -27,7 +25,6 @@ interface TodoAppProps {
 }
 
 export function TodoApp({ onNavigateToNote }: Readonly<TodoAppProps>) {
-    const { user } = useAuth();
     const { notes: notesData } = useNotes();
     const { todos: todosData, setTodos } = useTodos();
     const [searchParams, setSearchParams] = useSearchParams();
@@ -54,25 +51,26 @@ export function TodoApp({ onNavigateToNote }: Readonly<TodoAppProps>) {
     const isResizingLinkedNotes = useRef(false);
     const isResizingPreview = useRef(false);
     const isSettingFromUrl = useRef(false);
+    const hasMigratedTodos = useRef(false);
 
     const notes = notesData || [];
     const todos = todosData || [];
     const initialGroup = searchParams.get('todoGroup') || undefined;
 
     useEffect(() => {
-        if (todos && todos.length > 0) {
-            const needsMigration = todos.some((todo: any) => !todo.groupIds || !todo.linkedNoteIds);
-            if (needsMigration) {
-                setTodos(current =>
-                    (current || []).map(todo => ({
-                        ...todo,
-                        groupIds: (todo as any).groupIds || [],
-                        linkedNoteIds: (todo as any).linkedNoteIds || []
-                    }))
-                );
-            }
+        if (hasMigratedTodos.current || !todos || todos.length === 0) return;
+        hasMigratedTodos.current = true;
+        const needsMigration = todos.some((todo: any) => !todo.groupIds || !todo.linkedNoteIds);
+        if (needsMigration) {
+            setTodos(current =>
+                (current || []).map(todo => ({
+                    ...todo,
+                    groupIds: (todo as any).groupIds || [],
+                    linkedNoteIds: (todo as any).linkedNoteIds || []
+                }))
+            );
         }
-    }, []);
+    }, [todos, setTodos]);
 
     const activeTodos = useMemo(() => {
         if (!todos) return [];
@@ -227,62 +225,15 @@ export function TodoApp({ onNavigateToNote }: Readonly<TodoAppProps>) {
     }, [setTodos]);
 
     const permanentlyDeleteTodo = useCallback(async (id: string) => {
-        // Delete from Supabase if user is logged in
-        if (user) {
-            try {
-                const { error } = await supabase
-                    .from('todos')
-                    .delete()
-                    .eq('id', id)
-                    .eq('user_id', user.id);
-
-                if (error) {
-                    console.error('Failed to delete todo from database:', error);
-                    toast.error('Failed to delete todo from database');
-                    return;
-                }
-            } catch (error) {
-                console.error('Failed to delete todo:', error);
-                toast.error('Failed to delete todo');
-                return;
-            }
-        }
-
-        // Update local state
-        setTodos(current => (current || []).filter(todo => todo.id !== id));
+        await setTodos(current => (current || []).filter(todo => todo.id !== id));
         setPermanentDeleteId(null);
         toast.success('Todo permanently deleted');
-    }, [setTodos, user]);
+    }, [setTodos]);
 
     const emptyRecycleBin = useCallback(async () => {
-        const deletedTodos = (todos || []).filter(todo => todo.deletedAt);
-        
-        // Delete from Supabase if user is logged in
-        if (user && deletedTodos.length > 0) {
-            try {
-                const deletedIds = deletedTodos.map(todo => todo.id);
-                const { error } = await supabase
-                    .from('todos')
-                    .delete()
-                    .in('id', deletedIds)
-                    .eq('user_id', user.id);
-
-                if (error) {
-                    console.error('Failed to empty recycle bin in database:', error);
-                    toast.error('Failed to empty recycle bin from database');
-                    return;
-                }
-            } catch (error) {
-                console.error('Failed to empty recycle bin:', error);
-                toast.error('Failed to empty recycle bin');
-                return;
-            }
-        }
-
-        // Update local state
-        setTodos(current => (current || []).filter(todo => !todo.deletedAt));
+        await setTodos(current => (current || []).filter(todo => !todo.deletedAt));
         toast.success('Recycle bin emptied');
-    }, [setTodos, user, todos]);
+    }, [setTodos]);
 
     const openLinkDialog = useCallback((todoId: string) => {
         setSelectedTodoId(todoId);
@@ -344,7 +295,8 @@ export function TodoApp({ onNavigateToNote }: Readonly<TodoAppProps>) {
 
     const resize = useCallback((e: MouseEvent) => {
         if (isResizingLinkedNotes.current) {
-            const newWidth = globalThis.innerWidth - e.clientX;
+            const rightOffset = previewNoteId ? previewPanelWidth : 0;
+            const newWidth = globalThis.innerWidth - rightOffset - e.clientX;
             if (newWidth >= 300 && newWidth <= 600) {
                 setLinkedNotesWidth(newWidth);
             }
@@ -354,7 +306,7 @@ export function TodoApp({ onNavigateToNote }: Readonly<TodoAppProps>) {
                 setPreviewPanelWidth(newWidth);
             }
         }
-    }, []);
+    }, [previewNoteId, previewPanelWidth]);
 
     useEffect(() => {
         globalThis.addEventListener('mousemove', resize);
@@ -456,6 +408,9 @@ export function TodoApp({ onNavigateToNote }: Readonly<TodoAppProps>) {
             )
         );
         if (dueDate) {
+            if ('Notification' in globalThis && Notification.permission === 'default') {
+                Notification.requestPermission();
+            }
             toast.success('Due date set');
         } else {
             toast.success('Due date cleared');
@@ -472,13 +427,6 @@ export function TodoApp({ onNavigateToNote }: Readonly<TodoAppProps>) {
         );
         toast.success('Todo title updated');
     }, [setTodos]);
-
-    // Request notification permission on mount
-    useEffect(() => {
-        if ('Notification' in globalThis && Notification.permission === 'default') {
-            Notification.requestPermission();
-        }
-    }, []);
 
     // Sync todos with service worker for background notifications
     useEffect(() => {
@@ -909,17 +857,19 @@ export function TodoApp({ onNavigateToNote }: Readonly<TodoAppProps>) {
                             </div>
                         )}
 
+                        {/* Floating fullscreen button available across all tabs */}
+                        <Button
+                            variant="outline"
+                            size="icon"
+                            onClick={() => setIsFullscreen(!isFullscreen)}
+                            title={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+                            aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+                            className="absolute top-2 right-4 z-50 h-10 w-10 rounded-full shadow-lg bg-card/95 backdrop-blur-sm hover:bg-card"
+                        >
+                            {isFullscreen ? <ArrowsInIcon size={18} weight="bold" aria-hidden="true" /> : <ArrowsOutIcon size={18} weight="bold" aria-hidden="true" />}
+                        </Button>
+
                         <TabsContent value="all" className="flex-1 mt-0 overflow-hidden relative">
-                            {/* Floating fullscreen button */}
-                            <Button
-                                variant="outline"
-                                size="icon"
-                                onClick={() => setIsFullscreen(!isFullscreen)}
-                                title={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-                                className="absolute top-2 right-4 z-50 h-10 w-10 rounded-full shadow-lg bg-card/95 backdrop-blur-sm hover:bg-card"
-                            >
-                                {isFullscreen ? <ArrowsInIcon size={18} weight="bold" /> : <ArrowsOutIcon size={18} weight="bold" />}
-                            </Button>
                             <ScrollArea className="h-full">
                                 <div className="px-6 py-4 space-y-4">
                                     {allTodos.length === 0 ? (
