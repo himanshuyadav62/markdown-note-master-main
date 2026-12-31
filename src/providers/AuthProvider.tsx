@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { toast } from 'sonner';
 
-import { supabase } from '@/lib/supabaseClient';
+import { isSupabaseConfigured, supabase } from '@/lib/supabaseClient';
 
 type AuthContextValue = {
   user: User | null;
@@ -31,6 +31,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   });
 
   useEffect(() => {
+    if (!isSupabaseConfigured) {
+      setInitializing(false);
+      return;
+    }
+
     let isMounted = true;
 
     supabase.auth.getSession().then(({ data, error }) => {
@@ -56,6 +61,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signInWithGoogle = async () => {
+    if (!isSupabaseConfigured) {
+      toast.error('Cloud sign-in is unavailable because Supabase environment variables are not configured.');
+      return;
+    }
     setActionLoading(true);
     try {
       const { error } = await supabase.auth.signInWithOAuth({

@@ -62,6 +62,10 @@ create table workflows (
   deleted_at timestamp
 );
 
+create trigger workflows_set_updated_at
+before update on workflows
+for each row execute function set_updated_at();
+
 -- Create attachments table
 create table attachments (
   id uuid default uuid_generate_v4() primary key,
@@ -78,7 +82,8 @@ create table note_links (
   id uuid default uuid_generate_v4() primary key,
   note_id uuid not null references notes(id) on delete cascade,
   linked_note_id uuid not null references notes(id) on delete cascade,
-  created_at timestamp default now()
+  created_at timestamp default now(),
+  unique (note_id, linked_note_id)
 );
 
 -- Create todo_note_links table for linking todos to notes
@@ -86,18 +91,20 @@ create table todo_note_links (
   id uuid default uuid_generate_v4() primary key,
   todo_id uuid not null references todos(id) on delete cascade,
   note_id uuid not null references notes(id) on delete cascade,
-  created_at timestamp default now()
+  created_at timestamp default now(),
+  unique (todo_id, note_id)
 );
 
 -- Create indexes for faster queries
-create index notes_user_id_idx on notes(user_id);
 create index notes_user_id_deleted_at_idx on notes(user_id, deleted_at);
-create index todos_user_id_idx on todos(user_id);
 create index todos_user_id_deleted_at_idx on todos(user_id, deleted_at);
 create index todos_due_date_idx on todos(due_date) where due_date is not null;
 create index todo_groups_user_id_idx on todo_groups(user_id);
 create index attachments_note_id_idx on attachments(note_id);
-create index workflows_user_id_idx on workflows(user_id);
+create index note_links_note_id_idx on note_links(note_id);
+create index note_links_linked_note_id_idx on note_links(linked_note_id);
+create index todo_note_links_todo_id_idx on todo_note_links(todo_id);
+create index todo_note_links_note_id_idx on todo_note_links(note_id);
 create index workflows_user_id_deleted_at_idx on workflows(user_id, deleted_at);
 
 -- Enable Row Level Security (RLS)
@@ -120,7 +127,8 @@ create policy "Users can create notes"
 
 create policy "Users can update their own notes"
   on notes for update
-  using ((select auth.uid()) = user_id);
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 create policy "Users can delete their own notes"
   on notes for delete
@@ -137,7 +145,8 @@ create policy "Users can create todos"
 
 create policy "Users can update their own todos"
   on todos for update
-  using ((select auth.uid()) = user_id);
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 create policy "Users can delete their own todos"
   on todos for delete
@@ -154,7 +163,8 @@ create policy "Users can create todo groups"
 
 create policy "Users can update their own todo groups"
   on todo_groups for update
-  using ((select auth.uid()) = user_id);
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 create policy "Users can delete their own todo groups"
   on todo_groups for delete
@@ -192,6 +202,9 @@ create policy "Users can view note links in their notes"
     exists (
       select 1 from notes where notes.id = note_links.note_id and notes.user_id = (select auth.uid())
     )
+    and exists (
+      select 1 from notes where notes.id = note_links.linked_note_id and notes.user_id = (select auth.uid())
+    )
   );
 
 create policy "Users can create note links in their notes"
@@ -200,6 +213,9 @@ create policy "Users can create note links in their notes"
     exists (
       select 1 from notes where notes.id = note_links.note_id and notes.user_id = (select auth.uid())
     )
+    and exists (
+      select 1 from notes where notes.id = note_links.linked_note_id and notes.user_id = (select auth.uid())
+    )
   );
 
 create policy "Users can delete note links in their notes"
@@ -207,6 +223,9 @@ create policy "Users can delete note links in their notes"
   using (
     exists (
       select 1 from notes where notes.id = note_links.note_id and notes.user_id = (select auth.uid())
+    )
+    and exists (
+      select 1 from notes where notes.id = note_links.linked_note_id and notes.user_id = (select auth.uid())
     )
   );
 
@@ -217,6 +236,9 @@ create policy "Users can view todo note links in their todos"
     exists (
       select 1 from todos where todos.id = todo_note_links.todo_id and todos.user_id = (select auth.uid())
     )
+    and exists (
+      select 1 from notes where notes.id = todo_note_links.note_id and notes.user_id = (select auth.uid())
+    )
   );
 
 create policy "Users can create todo note links in their todos"
@@ -225,6 +247,9 @@ create policy "Users can create todo note links in their todos"
     exists (
       select 1 from todos where todos.id = todo_note_links.todo_id and todos.user_id = (select auth.uid())
     )
+    and exists (
+      select 1 from notes where notes.id = todo_note_links.note_id and notes.user_id = (select auth.uid())
+    )
   );
 
 create policy "Users can delete todo note links in their todos"
@@ -232,6 +257,9 @@ create policy "Users can delete todo note links in their todos"
   using (
     exists (
       select 1 from todos where todos.id = todo_note_links.todo_id and todos.user_id = (select auth.uid())
+    )
+    and exists (
+      select 1 from notes where notes.id = todo_note_links.note_id and notes.user_id = (select auth.uid())
     )
   );
 
@@ -246,7 +274,8 @@ create policy "Users can create workflows"
 
 create policy "Users can update their own workflows"
   on workflows for update
-  using ((select auth.uid()) = user_id);
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 create policy "Users can delete their own workflows"
   on workflows for delete

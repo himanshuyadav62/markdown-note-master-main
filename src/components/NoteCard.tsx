@@ -12,17 +12,19 @@ interface NoteCardProps {
   isPendingSave?: boolean;
 }
 
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 export function NoteCard({ note, isActive, onClick, searchQuery, isPendingSave = false }: Readonly<NoteCardProps>) {
   const getPreview = (content: string) => {
-    const div = document.createElement('div');
-    div.innerHTML = content;
-    const plain = div.textContent || div.innerText || '';
+    const doc = new DOMParser().parseFromString(content, 'text/html');
+    const plain = doc.body.textContent || '';
     return plain.substring(0, 80) + (plain.length > 80 ? '...' : '');
   };
 
   const highlightText = (text: string, query?: string) => {
     if (!query) return text;
-    const parts = text.split(new RegExp(`(${query})`, 'gi'));
+    const escapedQuery = escapeRegExp(query);
+    const parts = text.split(new RegExp(`(${escapedQuery})`, 'gi'));
     return parts.map((part, i) => 
       part.toLowerCase() === query.toLowerCase() ? 
         <mark key={`${part}-${i}`} className="bg-accent/30 text-foreground">{part}</mark> : 

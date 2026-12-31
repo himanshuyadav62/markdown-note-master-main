@@ -23,6 +23,22 @@ import {
   ImageIcon
 } from '@phosphor-icons/react';
 import { useEffect } from 'react';
+import { toast } from 'sonner';
+
+const ALLOWED_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
+
+function isSafeLinkUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith('/') || trimmed.startsWith('#')) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return ALLOWED_LINK_PROTOCOLS.has(parsed.protocol);
+  } catch {
+    return false;
+  }
+}
 
 interface RichTextEditorProps {
   content: string;
@@ -113,13 +129,19 @@ export function RichTextEditor({ content, onChange, placeholder }: Readonly<Rich
       attributes: {
         class: 'prose prose-sm max-w-none focus:outline-none'
       },
-      handlePaste: (view, event) => {
-        event.preventDefault();
-        return handleImagePaste(editor, event.clipboardData?.items);
+      handlePaste: (_view, event) => {
+        const handled = handleImagePaste(editor, event.clipboardData?.items);
+        if (handled) {
+          event.preventDefault();
+        }
+        return handled;
       },
       handleDrop: (view, event) => {
-        event.preventDefault();
-        return handleImageDrop(view, editor, event.dataTransfer?.files, event.clientX, event.clientY);
+        const handled = handleImageDrop(view, editor, event.dataTransfer?.files, event.clientX, event.clientY);
+        if (handled) {
+          event.preventDefault();
+        }
+        return handled;
       }
     },
     onUpdate: ({ editor }) => {
@@ -163,12 +185,18 @@ export function RichTextEditor({ content, onChange, placeholder }: Readonly<Rich
       return;
     }
 
-    if (url === '') {
+    const trimmedUrl = url.trim();
+    if (trimmedUrl === '') {
       editor.chain().focus().extendMarkRange('link').unsetLink().run();
       return;
     }
 
-    editor.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
+    if (!isSafeLinkUrl(trimmedUrl)) {
+      toast.error('Please enter a valid http, https, mailto, tel, or relative URL.');
+      return;
+    }
+
+    editor.chain().focus().extendMarkRange('link').setLink({ href: trimmedUrl }).run();
   };
 
   const renderFormattingToolbar = () => (
@@ -178,32 +206,40 @@ export function RichTextEditor({ content, onChange, placeholder }: Readonly<Rich
         size="sm"
         onClick={() => editor.chain().focus().toggleBold().run()}
         className={editor.isActive('bold') ? 'bg-accent/20' : ''}
+        aria-label="Bold"
+        title="Bold"
       >
-        <TextBIcon size={18} />
+        <TextBIcon size={18} aria-hidden="true" />
       </Button>
       <Button
         variant="ghost"
         size="sm"
         onClick={() => editor.chain().focus().toggleItalic().run()}
         className={editor.isActive('italic') ? 'bg-accent/20' : ''}
+        aria-label="Italic"
+        title="Italic"
       >
-        <TextItalicIcon size={18} />
+        <TextItalicIcon size={18} aria-hidden="true" />
       </Button>
       <Button
         variant="ghost"
         size="sm"
         onClick={() => editor.chain().focus().toggleUnderline().run()}
         className={editor.isActive('underline') ? 'bg-accent/20' : ''}
+        aria-label="Underline"
+        title="Underline"
       >
-        <TextUnderlineIcon size={18} />
+        <TextUnderlineIcon size={18} aria-hidden="true" />
       </Button>
       <Button
         variant="ghost"
         size="sm"
         onClick={() => editor.chain().focus().toggleStrike().run()}
         className={editor.isActive('strike') ? 'bg-accent/20' : ''}
+        aria-label="Strikethrough"
+        title="Strikethrough"
       >
-        <TextStrikethroughIcon size={18} />
+        <TextStrikethroughIcon size={18} aria-hidden="true" />
       </Button>
     </>
   );
@@ -215,6 +251,8 @@ export function RichTextEditor({ content, onChange, placeholder }: Readonly<Rich
         size="sm"
         onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
         className={editor.isActive('heading', { level: 1 }) ? 'bg-accent/20' : ''}
+        aria-label="Heading 1"
+        title="Heading 1"
       >
         H1
       </Button>
@@ -223,6 +261,8 @@ export function RichTextEditor({ content, onChange, placeholder }: Readonly<Rich
         size="sm"
         onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
         className={editor.isActive('heading', { level: 2 }) ? 'bg-accent/20' : ''}
+        aria-label="Heading 2"
+        title="Heading 2"
       >
         H2
       </Button>
@@ -231,6 +271,8 @@ export function RichTextEditor({ content, onChange, placeholder }: Readonly<Rich
         size="sm"
         onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}
         className={editor.isActive('heading', { level: 3 }) ? 'bg-accent/20' : ''}
+        aria-label="Heading 3"
+        title="Heading 3"
       >
         H3
       </Button>
@@ -244,32 +286,40 @@ export function RichTextEditor({ content, onChange, placeholder }: Readonly<Rich
         size="sm"
         onClick={() => editor.chain().focus().toggleBulletList().run()}
         className={editor.isActive('bulletList') ? 'bg-accent/20' : ''}
+        aria-label="Bullet list"
+        title="Bullet list"
       >
-        <ListBulletsIcon size={18} />
+        <ListBulletsIcon size={18} aria-hidden="true" />
       </Button>
       <Button
         variant="ghost"
         size="sm"
         onClick={() => editor.chain().focus().toggleOrderedList().run()}
         className={editor.isActive('orderedList') ? 'bg-accent/20' : ''}
+        aria-label="Numbered list"
+        title="Numbered list"
       >
-        <ListNumbersIcon size={18} />
+        <ListNumbersIcon size={18} aria-hidden="true" />
       </Button>
       <Button
         variant="ghost"
         size="sm"
         onClick={() => editor.chain().focus().toggleBlockquote().run()}
         className={editor.isActive('blockquote') ? 'bg-accent/20' : ''}
+        aria-label="Blockquote"
+        title="Blockquote"
       >
-        <QuotesIcon size={18} />
+        <QuotesIcon size={18} aria-hidden="true" />
       </Button>
       <Button
         variant="ghost"
         size="sm"
         onClick={() => editor.chain().focus().toggleCode().run()}
         className={editor.isActive('code') ? 'bg-accent/20' : ''}
+        aria-label="Inline code"
+        title="Inline code"
       >
-        <CodeIcon size={18} />
+        <CodeIcon size={18} aria-hidden="true" />
       </Button>
     </>
   );
@@ -281,24 +331,30 @@ export function RichTextEditor({ content, onChange, placeholder }: Readonly<Rich
         size="sm"
         onClick={() => editor.chain().focus().setTextAlign('left').run()}
         className={editor.isActive({ textAlign: 'left' }) ? 'bg-accent/20' : ''}
+        aria-label="Align left"
+        title="Align left"
       >
-        <TextAlignLeftIcon size={18} />
+        <TextAlignLeftIcon size={18} aria-hidden="true" />
       </Button>
       <Button
         variant="ghost"
         size="sm"
         onClick={() => editor.chain().focus().setTextAlign('center').run()}
         className={editor.isActive({ textAlign: 'center' }) ? 'bg-accent/20' : ''}
+        aria-label="Align center"
+        title="Align center"
       >
-        <TextAlignCenterIcon size={18} />
+        <TextAlignCenterIcon size={18} aria-hidden="true" />
       </Button>
       <Button
         variant="ghost"
         size="sm"
         onClick={() => editor.chain().focus().setTextAlign('right').run()}
         className={editor.isActive({ textAlign: 'right' }) ? 'bg-accent/20' : ''}
+        aria-label="Align right"
+        title="Align right"
       >
-        <TextAlignRightIcon size={18} />
+        <TextAlignRightIcon size={18} aria-hidden="true" />
       </Button>
     </>
   );
@@ -310,15 +366,19 @@ export function RichTextEditor({ content, onChange, placeholder }: Readonly<Rich
         size="sm"
         onClick={setLink}
         className={editor.isActive('link') ? 'bg-accent/20' : ''}
+        aria-label="Insert or edit link"
+        title="Insert or edit link"
       >
-        <LinkIcon size={18} />
+        <LinkIcon size={18} aria-hidden="true" />
       </Button>
       <Button
         variant="ghost"
         size="sm"
         onClick={addImage}
+        aria-label="Insert image"
+        title="Insert image"
       >
-        <ImageIcon size={18} />
+        <ImageIcon size={18} aria-hidden="true" />
       </Button>
     </>
   );

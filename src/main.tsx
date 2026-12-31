@@ -11,6 +11,15 @@ import "./main.css"
 import "./styles/theme.css"
 import "./index.css"
 
+// Load Microsoft Clarity only in production when explicitly configured via env var
+const clarityProjectId = import.meta.env.VITE_CLARITY_PROJECT_ID;
+if (import.meta.env.PROD && clarityProjectId) {
+  const script = document.createElement('script');
+  script.async = true;
+  script.src = `https://www.clarity.ms/tag/${encodeURIComponent(clarityProjectId)}`;
+  document.head.appendChild(script);
+}
+
 // Register Service Worker for background notifications
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {

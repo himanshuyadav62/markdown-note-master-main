@@ -136,56 +136,6 @@ function WorkflowNode({ data }: Readonly<{ data: WorkflowNodeData }>) {
 
 const nodeTypes = { workflow: WorkflowNode };
 
-const defaultEdges: Edge<WorkflowEdgeData>[] = [
-  {
-    id: 'e-research-plan',
-    source: 'research',
-    target: 'plan',
-    type: 'smoothstep',
-    label: 'shapes',
-    data: { directed: true },
-    markerEnd: { type: MarkerType.ArrowClosed, color: '#818cf8', width: 18, height: 18 },
-    style: { stroke: '#818cf8', strokeWidth: 2 }
-  },
-  {
-    id: 'e-plan-build',
-    source: 'plan',
-    target: 'build',
-    type: 'smoothstep',
-    label: 'feeds',
-    data: { directed: true },
-    markerEnd: { type: MarkerType.ArrowClosed, color: '#818cf8', width: 18, height: 18 },
-    style: { stroke: '#818cf8', strokeWidth: 2 }
-  },
-  {
-    id: 'e-build-launch',
-    source: 'build',
-    target: 'launch',
-    type: 'smoothstep',
-    label: 'ships',
-    data: { directed: true },
-    markerEnd: { type: MarkerType.ArrowClosed, color: '#22c55e', width: 18, height: 18 },
-    style: { stroke: '#22c55e', strokeWidth: 2 }
-  },
-  {
-    id: 'e-launch-research',
-    source: 'launch',
-    target: 'research',
-    type: 'smoothstep',
-    label: 'learning loop',
-    data: { directed: false },
-    markerStart: { type: MarkerType.ArrowClosed, color: '#94a3b8', width: 16, height: 16 },
-    markerEnd: { type: MarkerType.ArrowClosed, color: '#94a3b8', width: 16, height: 16 },
-    style: { stroke: '#94a3b8', strokeWidth: 2, strokeDasharray: '6 4' }
-  }
-];
-
-const defaultMeta: WorkflowMeta = {
-  title: 'Workflow pilot',
-  summary: 'Design and communicate how ideas turn into shipped outcomes.',
-  tags: ['flow', 'team', 'planning']
-};
-
 function parseTags(raw: string) {
   return raw
     .split(',')
@@ -278,7 +228,7 @@ function edgeWithDirection(
 }
 
 export function WorkflowBuilder() {
-  const { user, actionLoading, isSkipped, signInWithGoogle, signOut } = useAuth();
+  const { user, loading: authLoading, actionLoading, isSkipped, signInWithGoogle, signOut } = useAuth();
   const navigate = useNavigate();
   const { workflowId } = useParams<{ workflowId: string }>();
   const { theme, toggleTheme } = useTheme();
@@ -301,7 +251,6 @@ export function WorkflowBuilder() {
           .single();
 
         if (error?.code === 'PGRST116') {
-          console.log('Workflow not found in database');
           return null;
         }
 
@@ -334,12 +283,12 @@ export function WorkflowBuilder() {
       const summaries = summariesRaw ? JSON.parse(summariesRaw) : [];
       const summary = summaries.find((s: any) => s.id === id);
       
-      if (!workflowData || !summary) return null;
+      if (!summary) return null;
 
       return {
         id,
         name: summary.name,
-        data: JSON.parse(workflowData),
+        data: workflowData ? JSON.parse(workflowData) : null,
         createdAt: summary.createdAt || Date.now(),
         updatedAt: summary.updatedAt || Date.now(),
         todos: summary.todos || [],
@@ -350,9 +299,16 @@ export function WorkflowBuilder() {
     }
   }, []);
 
-  // Fetch workflow data from database or localStorage
+  // Redirect unauthenticated users who haven't opted into local storage
   useEffect(() => {
-    if (!workflowId) return;
+    if (!authLoading && !user && !isSkipped) {
+      navigate('/workflows', { replace: true });
+    }
+  }, [authLoading, user, isSkipped, navigate]);
+
+  // Fetch workflow data from database or localStorage once auth state is settled
+  useEffect(() => {
+    if (authLoading || !workflowId || (!user && !isSkipped)) return;
 
     const fetchWorkflow = async () => {
       setIsLoadingWorkflow(true);
@@ -377,7 +333,7 @@ export function WorkflowBuilder() {
     };
 
     fetchWorkflow();
-  }, [workflowId, user?.id, dataMode, fetchWorkflowFromRemote, fetchWorkflowFromLocal]);
+  }, [authLoading, workflowId, user, isSkipped, dataMode, fetchWorkflowFromRemote, fetchWorkflowFromLocal]);
 
   const initialState = useMemo(() => {
     const normalizeNodes = (rawNodes?: Node<WorkflowNodeData>[]) =>
@@ -426,6 +382,10 @@ export function WorkflowBuilder() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(initialState.nodes[0]?.id ?? null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [meta, setMeta] = useState<WorkflowMeta>(initialState.meta);
+  const [metaTagsInput, setMetaTagsInput] = useState<string>(initialState.meta.tags.join(', '));
+  const [selectedNodeTagsInput, setSelectedNodeTagsInput] = useState<string>(
+    initialState.nodes[0]?.data.tags.join(', ') ?? ''
+  );
   const [isInitialized, setIsInitialized] = useState(false);
   const [newNodeDraft, setNewNodeDraft] = useState({
     title: 'New node',
@@ -455,7 +415,7 @@ export function WorkflowBuilder() {
         name: meta.title || 'Untitled Workflow',
         data: sanitizedState,
         todos: workflowTodos,
-        createdAt: Date.now(),
+        createdAt: existingWorkflow?.createdAt ?? loadedWorkflow?.createdAt ?? now,
         updatedAt: now
       };
 
@@ -466,7 +426,7 @@ export function WorkflowBuilder() {
       }
       return [...(list || []), baseWorkflow];
     },
-    [workflowId, meta.title]
+    [workflowId, meta.title, loadedWorkflow?.createdAt]
   );
 
   const defaultEdgeOptions = useMemo(() => ({
@@ -484,17 +444,30 @@ export function WorkflowBuilder() {
   useEffect(() => {
     if (!isLoadingWorkflow && loadedWorkflow?.data) {
       const data = loadedWorkflow.data as WorkflowState;
-      setMeta(data.meta || { title: loadedWorkflow.name || 'Untitled Workflow', summary: '', tags: [] });
+      const nextMeta = data.meta || { title: loadedWorkflow.name || 'Untitled Workflow', summary: '', tags: [] };
+      setMeta(nextMeta);
+      setMetaTagsInput((nextMeta.tags || []).join(', '));
       setNodes(data.nodes || []);
       setEdges(data.edges || []);
       setWorkflowState(data);
+    } else if (!isLoadingWorkflow && loadedWorkflow) {
+      const nextMeta = { title: loadedWorkflow.name || 'Untitled Workflow', summary: '', tags: [] };
+      setMeta(nextMeta);
+      setMetaTagsInput('');
+      setNodes([]);
+      setEdges([]);
     } else if (!isLoadingWorkflow && !loadedWorkflow) {
       // New workflow - keep empty state
       setMeta({ title: 'Untitled Workflow', summary: '', tags: [] });
+      setMetaTagsInput('');
       setNodes([]);
       setEdges([]);
     }
   }, [loadedWorkflow, isLoadingWorkflow, setNodes, setEdges]);
+
+  useEffect(() => {
+    setSelectedNodeTagsInput(selectedNode ? (selectedNode.data.tags || []).join(', ') : '');
+  }, [selectedNodeId]);
 
   // Persist workflow state and update last saved timestamp
   useEffect(() => {
@@ -511,18 +484,14 @@ export function WorkflowBuilder() {
       return; // No changes, skip save
     }
 
-    console.log('Workflow state changed, will save after debounce');
-
     // Update the last saved state reference
     lastSavedStateRef.current = newStateString;
     setWorkflowState(sanitizedState);
 
     // Use a timeout to debounce saves and prevent infinite loops
     const timeoutId = setTimeout(async () => {
-      console.log('Saving workflow:', workflowId, 'with', sanitizedState.nodes.length, 'nodes and', sanitizedState.edges.length, 'edges');
       await setWorkflows((list) => buildUpdatedWorkflowList(list, sanitizedState, workflowTodos, now));
-      console.log('Workflow save completed');
-    }, 300); // Increased debounce time to 300ms
+    }, 300);
 
     return () => clearTimeout(timeoutId);
   }, [meta, nodes, edges, workflowId, isInitialized, setWorkflows, buildUpdatedWorkflowList]);
@@ -754,7 +723,7 @@ export function WorkflowBuilder() {
   }
 
   // Show loading state
-  if (isLoadingWorkflow) {
+  if (authLoading || isLoadingWorkflow) {
     return (
       <div className="h-screen flex items-center justify-center bg-background">
         <div className="text-center space-y-4">
@@ -839,8 +808,11 @@ export function WorkflowBuilder() {
                   className="min-h-[80px]"
                 />
                 <Input
-                  value={meta.tags.join(', ')}
-                  onChange={(e) => setMeta((m) => ({ ...m, tags: parseTags(e.target.value) }))}
+                  value={metaTagsInput}
+                  onChange={(e) => {
+                    setMetaTagsInput(e.target.value);
+                    setMeta((m) => ({ ...m, tags: parseTags(e.target.value) }));
+                  }}
                   placeholder="Tags (comma separated)"
                 />
                 <div className="flex flex-wrap gap-1">
@@ -948,8 +920,11 @@ export function WorkflowBuilder() {
                       placeholder="Owner"
                     />
                     <Input
-                      value={selectedNode.data.tags.join(', ')}
-                      onChange={(e) => updateSelectedNode({ tags: parseTags(e.target.value) })}
+                      value={selectedNodeTagsInput}
+                      onChange={(e) => {
+                        setSelectedNodeTagsInput(e.target.value);
+                        updateSelectedNode({ tags: parseTags(e.target.value) });
+                      }}
                       placeholder="Tags"
                     />
                     <div className="space-y-2">

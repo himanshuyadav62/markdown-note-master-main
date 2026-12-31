@@ -1,7 +1,7 @@
-import { useEffect, useCallback, useState } from 'react';
+import { useEffect, useCallback, useRef, useState } from 'react';
 import { useAuth } from '@/providers/AuthProvider';
 import { supabase } from '@/lib/supabaseClient';
-import { Note, Todo, TodoGroup, Workflow } from '@/lib/types';
+import { Attachment, Note, Todo, TodoGroup, Workflow } from '@/lib/types';
 import { toast } from 'sonner';
 
 type DataMode = 'local' | 'remote';
@@ -10,33 +10,39 @@ interface UseNotesResult {
   notes: Note[];
   setNotes: (notes: Note[] | ((prev: Note[]) => Note[])) => Promise<void>;
   dataMode: DataMode;
+  isLoading: boolean;
   refetch: () => Promise<void>;
 }
 
 export function useNotes(): UseNotesResult {
   const { user } = useAuth();
   const [notes, setNotesState] = useState<Note[]>([]);
+  const notesRef = useRef<Note[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [hasLoaded, setHasLoaded] = useState(false);
+  const loadedSourceRef = useRef<string | null>(null);
 
   const dataMode: DataMode = user ? 'remote' : 'local';
 
   // Load notes from localStorage
   const loadLocalNotes = useCallback(async () => {
+    setIsLoading(true);
     try {
       const stored = localStorage.getItem('notes');
-      setNotesState(stored ? JSON.parse(stored) : []);
+      const parsed: Note[] = stored ? JSON.parse(stored) : [];
+      notesRef.current = parsed;
+      setNotesState(parsed);
     } catch (error) {
       console.error('Failed to load local notes:', error);
+      notesRef.current = [];
       setNotesState([]);
     }
     setIsLoading(false);
-    setHasLoaded(true);
   }, []);
 
   // Load notes from Supabase
   const loadRemoteNotes = useCallback(async () => {
     if (!user) return;
+    setIsLoading(true);
     try {
       const { data, error } = await supabase
         .from('notes')
@@ -45,37 +51,65 @@ export function useNotes(): UseNotesResult {
         .order('updated_at', { ascending: false });
 
       if (error) throw error;
-      setNotesState(
-        (data || []).map((note: any) => ({
-          id: note.id,
-          title: note.title,
-          content: note.content,
-          createdAt: new Date(note.created_at).getTime(),
-          updatedAt: new Date(note.updated_at).getTime(),
-          deletedAt: note.deleted_at ? new Date(note.deleted_at).getTime() : undefined,
-          attachments: [],
-        }))
-      );
+
+      const noteRows = data || [];
+      const noteIds = noteRows.map((note: any) => note.id);
+      const attachmentsByNoteId = new Map<string, Attachment[]>();
+
+      if (noteIds.length > 0) {
+        const { data: attachmentData, error: attachmentsError } = await supabase
+          .from('attachments')
+          .select('id,note_id,name,size,type,data,uploaded_at')
+          .in('note_id', noteIds);
+
+        if (attachmentsError) throw attachmentsError;
+
+        (attachmentData || []).forEach((att: any) => {
+          const existing = attachmentsByNoteId.get(att.note_id) || [];
+          existing.push({
+            id: att.id,
+            name: att.name,
+            size: att.size,
+            type: att.type,
+            data: att.data,
+            uploadedAt: new Date(att.uploaded_at).getTime(),
+          });
+          attachmentsByNoteId.set(att.note_id, existing);
+        });
+      }
+
+      const loadedNotes: Note[] = noteRows.map((note: any) => ({
+        id: note.id,
+        title: note.title,
+        content: note.content,
+        createdAt: new Date(note.created_at).getTime(),
+        updatedAt: new Date(note.updated_at).getTime(),
+        deletedAt: note.deleted_at ? new Date(note.deleted_at).getTime() : undefined,
+        attachments: attachmentsByNoteId.get(note.id) || [],
+      }));
+
+      notesRef.current = loadedNotes;
+      setNotesState(loadedNotes);
     } catch (error) {
       console.error('Failed to load remote notes:', error);
       toast.error('Failed to load notes from Supabase');
     } finally {
       setIsLoading(false);
-      setHasLoaded(true);
     }
   }, [user]);
 
-  // Load notes on mount and when user changes
+  // Load notes on mount and whenever the active data source (user / local) changes
   useEffect(() => {
-    // Only load if we haven't already loaded
-    if (hasLoaded) return;
-    
+    const sourceKey = user?.id ?? 'local';
+    if (loadedSourceRef.current === sourceKey) return;
+    loadedSourceRef.current = sourceKey;
+
     if (dataMode === 'local') {
       loadLocalNotes();
-    } else if (dataMode === 'remote') {
+    } else {
       loadRemoteNotes();
     }
-  }, [user?.id, hasLoaded]); // Only depend on user.id and hasLoaded to avoid dataMode changes triggering refetch
+  }, [user?.id, dataMode, loadLocalNotes, loadRemoteNotes]);
 
   const saveLocalNotes = useCallback(
     async (notesToSave: Note[]): Promise<void> => {
@@ -87,33 +121,6 @@ export function useNotes(): UseNotesResult {
       }
     },
     []
-  );
-
-  const saveRemoteNotes = useCallback(
-    async (nextNotes: Note[]): Promise<void> => {
-      if (!user) return;
-      try {
-        const changedNotes = nextNotes.filter(nextNote => {
-          const prevNote = notes.find(n => n.id === nextNote.id);
-          return !prevNote || 
-                 prevNote.title !== nextNote.title || 
-                 prevNote.content !== nextNote.content ||
-                 prevNote.deletedAt !== nextNote.deletedAt;
-        });
-
-        const deletedNoteIds = notes
-          .filter(prevNote => !nextNotes.some(n => n.id === prevNote.id))
-          .map(note => note.id);
-
-        await upsertNotes(changedNotes);
-        await deleteNotes(deletedNoteIds);
-      } catch (error) {
-        console.error('Failed to save remote notes:', error);
-        toast.error('Failed to save notes to Supabase');
-        throw error;
-      }
-    },
-    [user, notes]
   );
 
   const upsertNotes = useCallback(
@@ -135,6 +142,67 @@ export function useNotes(): UseNotesResult {
     [user]
   );
 
+  const syncNoteAttachments = useCallback(
+    async (prevNotes: Note[], nextNotes: Note[]): Promise<void> => {
+      if (!user) return;
+
+      const prevById = new Map(prevNotes.map(n => [n.id, n]));
+      const attachmentsToInsert: Array<{
+        id: string;
+        note_id: string;
+        name: string;
+        size: number;
+        type: string;
+        data: string;
+        uploaded_at: string;
+      }> = [];
+      const attachmentIdsToDelete: string[] = [];
+
+      for (const nextNote of nextNotes) {
+        const prevAttachments = prevById.get(nextNote.id)?.attachments || [];
+        const nextAttachments = nextNote.attachments || [];
+        const prevAttIds = new Set(prevAttachments.map(a => a.id));
+        const nextAttIds = new Set(nextAttachments.map(a => a.id));
+
+        for (const att of nextAttachments) {
+          if (!prevAttIds.has(att.id)) {
+            attachmentsToInsert.push({
+              id: att.id,
+              note_id: nextNote.id,
+              name: att.name,
+              size: att.size,
+              type: att.type,
+              data: att.data,
+              uploaded_at: new Date(att.uploadedAt).toISOString(),
+            });
+          }
+        }
+
+        for (const att of prevAttachments) {
+          if (!nextAttIds.has(att.id)) {
+            attachmentIdsToDelete.push(att.id);
+          }
+        }
+      }
+
+      if (attachmentsToInsert.length > 0) {
+        const { error: insertError } = await supabase
+          .from('attachments')
+          .insert(attachmentsToInsert);
+        if (insertError) throw insertError;
+      }
+
+      if (attachmentIdsToDelete.length > 0) {
+        const { error: deleteError } = await supabase
+          .from('attachments')
+          .delete()
+          .in('id', attachmentIdsToDelete);
+        if (deleteError) throw deleteError;
+      }
+    },
+    [user]
+  );
+
   const deleteNotes = useCallback(
     async (deletedNoteIds: string[]): Promise<void> => {
       if (deletedNoteIds.length === 0 || !user) return;
@@ -148,22 +216,57 @@ export function useNotes(): UseNotesResult {
     [user]
   );
 
+  const saveRemoteNotes = useCallback(
+    async (prevNotes: Note[], nextNotes: Note[]): Promise<void> => {
+      if (!user) return;
+      try {
+        const prevById = new Map(prevNotes.map(n => [n.id, n]));
+        const changedNotes = nextNotes.filter(nextNote => {
+          const prevNote = prevById.get(nextNote.id);
+          return !prevNote || 
+                 prevNote.title !== nextNote.title || 
+                 prevNote.content !== nextNote.content ||
+                 prevNote.deletedAt !== nextNote.deletedAt;
+        });
+
+        const nextNoteIds = new Set(nextNotes.map(n => n.id));
+        const deletedNoteIds = prevNotes
+          .filter(prevNote => !nextNoteIds.has(prevNote.id))
+          .map(note => note.id);
+
+        await upsertNotes(changedNotes);
+        await syncNoteAttachments(prevNotes, nextNotes);
+        await deleteNotes(deletedNoteIds);
+      } catch (error) {
+        console.error('Failed to save remote notes:', error);
+        toast.error('Failed to save notes to Supabase');
+        throw error;
+      }
+    },
+    [user, upsertNotes, syncNoteAttachments, deleteNotes]
+  );
+
   // Save notes
   const setNotes = useCallback(
     async (
       notesOrUpdater: Note[] | ((prev: Note[]) => Note[])
     ): Promise<void> => {
+      const prevNotes = notesRef.current;
       const nextNotes =
         typeof notesOrUpdater === 'function'
-          ? notesOrUpdater(notes)
+          ? notesOrUpdater(prevNotes)
           : notesOrUpdater;
 
+      notesRef.current = nextNotes;
       setNotesState(nextNotes);
 
-      const saveHandler = dataMode === 'local' ? saveLocalNotes : saveRemoteNotes;
-      await saveHandler(nextNotes);
+      if (dataMode === 'local') {
+        await saveLocalNotes(nextNotes);
+      } else {
+        await saveRemoteNotes(prevNotes, nextNotes);
+      }
     },
-    [notes, dataMode, saveLocalNotes, saveRemoteNotes]
+    [dataMode, saveLocalNotes, saveRemoteNotes]
   );
 
   const refetch = useCallback(
@@ -175,6 +278,7 @@ export function useNotes(): UseNotesResult {
     notes,
     setNotes,
     dataMode,
+    isLoading,
     refetch,
   };
 }
@@ -183,33 +287,39 @@ interface UseTodosResult {
   todos: Todo[];
   setTodos: (todos: Todo[] | ((prev: Todo[]) => Todo[])) => Promise<void>;
   dataMode: DataMode;
+  isLoading: boolean;
   refetch: () => Promise<void>;
 }
 
 export function useTodos(): UseTodosResult {
   const { user } = useAuth();
   const [todos, setTodosState] = useState<Todo[]>([]);
+  const todosRef = useRef<Todo[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [hasLoaded, setHasLoaded] = useState(false);
+  const loadedSourceRef = useRef<string | null>(null);
 
   const dataMode: DataMode = user ? 'remote' : 'local';
 
   // Load todos from localStorage
   const loadLocalTodos = useCallback(async () => {
+    setIsLoading(true);
     try {
       const stored = localStorage.getItem('todos');
-      setTodosState(stored ? JSON.parse(stored) : []);
+      const parsed: Todo[] = stored ? JSON.parse(stored) : [];
+      todosRef.current = parsed;
+      setTodosState(parsed);
     } catch (error) {
       console.error('Failed to load local todos:', error);
+      todosRef.current = [];
       setTodosState([]);
     }
     setIsLoading(false);
-    setHasLoaded(true);
   }, []);
 
   // Load todos from Supabase
   const loadRemoteTodos = useCallback(async () => {
     if (!user) return;
+    setIsLoading(true);
     try {
       const { data, error } = await supabase
         .from('todos')
@@ -219,58 +329,63 @@ export function useTodos(): UseTodosResult {
 
       if (error) throw error;
 
-      const todoIds = (data || []).map((todo: any) => todo.id);
-      const { data: linkData, error: linksError } = await supabase
-        .from('todo_note_links')
-        .select('todo_id,note_id')
-        .in('todo_id', todoIds);
-
-      if (linksError) throw linksError;
-
+      const todoRows = data || [];
+      const todoIds = todoRows.map((todo: any) => todo.id);
       const linksByTodoId = new Map<string, string[]>();
-      (linkData || []).forEach((link: any) => {
-        const existingNoteIds = linksByTodoId.get(link.todo_id) || [];
-        linksByTodoId.set(link.todo_id, [...existingNoteIds, link.note_id]);
-      });
 
-      setTodosState(
-        (data || []).map((todo: any) => ({
-          id: todo.id,
-          title: todo.title,
-          completed: todo.completed,
-          createdAt: new Date(todo.created_at).getTime(),
-          updatedAt: new Date(todo.updated_at).getTime(),
-          deletedAt: todo.deleted_at
-            ? new Date(todo.deleted_at).getTime()
-            : undefined,
-          linkedNoteIds: linksByTodoId.get(todo.id) || [],
-          groupIds: todo.group_ids || [],
-          tags: todo.tags || [],
-          dueDate: todo.due_date
-            ? new Date(todo.due_date).getTime()
-            : undefined,
-        }))
-      );
+      if (todoIds.length > 0) {
+        const { data: linkData, error: linksError } = await supabase
+          .from('todo_note_links')
+          .select('todo_id,note_id')
+          .in('todo_id', todoIds);
+
+        if (linksError) throw linksError;
+
+        (linkData || []).forEach((link: any) => {
+          const existingNoteIds = linksByTodoId.get(link.todo_id) || [];
+          linksByTodoId.set(link.todo_id, [...existingNoteIds, link.note_id]);
+        });
+      }
+
+      const loadedTodos: Todo[] = todoRows.map((todo: any) => ({
+        id: todo.id,
+        title: todo.title,
+        completed: todo.completed,
+        createdAt: new Date(todo.created_at).getTime(),
+        updatedAt: new Date(todo.updated_at).getTime(),
+        deletedAt: todo.deleted_at
+          ? new Date(todo.deleted_at).getTime()
+          : undefined,
+        linkedNoteIds: linksByTodoId.get(todo.id) || [],
+        groupIds: todo.group_ids || [],
+        tags: todo.tags || [],
+        dueDate: todo.due_date
+          ? new Date(todo.due_date).getTime()
+          : undefined,
+      }));
+
+      todosRef.current = loadedTodos;
+      setTodosState(loadedTodos);
     } catch (error) {
       console.error('Failed to load remote todos:', error);
       toast.error('Failed to load todos from Supabase');
     } finally {
       setIsLoading(false);
-      setHasLoaded(true);
     }
   }, [user]);
 
-  // Load todos on mount and when user changes
+  // Load todos on mount and whenever the active data source changes
   useEffect(() => {
-    // Only load if we haven't already loaded
-    if (hasLoaded) return;
-    
+    const sourceKey = user?.id ?? 'local';
+    if (loadedSourceRef.current === sourceKey) return;
+    loadedSourceRef.current = sourceKey;
+
     if (dataMode === 'local') {
       loadLocalTodos();
-    } else if (dataMode === 'remote') {
+    } else {
       loadRemoteTodos();
     }
-  }, [user?.id, hasLoaded]); // Only depend on user.id and hasLoaded to avoid dataMode changes triggering refetch
+  }, [user?.id, dataMode, loadLocalTodos, loadRemoteTodos]);
 
   const saveLocalTodos = useCallback(
     async (todosToSave: Todo[]): Promise<void> => {
@@ -406,16 +521,14 @@ export function useTodos(): UseTodosResult {
     async (
       todosOrUpdater: Todo[] | ((prev: Todo[]) => Todo[])
     ): Promise<void> => {
-      let prevTodosSnapshot: Todo[] = [];
-      let nextTodosSnapshot: Todo[] = [];
-
-      setTodosState(prevTodos => {
-        prevTodosSnapshot = prevTodos;
-        nextTodosSnapshot = typeof todosOrUpdater === 'function'
-          ? todosOrUpdater(prevTodos)
+      const prevTodosSnapshot = todosRef.current;
+      const nextTodosSnapshot =
+        typeof todosOrUpdater === 'function'
+          ? todosOrUpdater(prevTodosSnapshot)
           : todosOrUpdater;
-        return nextTodosSnapshot;
-      });
+
+      todosRef.current = nextTodosSnapshot;
+      setTodosState(nextTodosSnapshot);
 
       if (dataMode === 'local') {
         await saveLocalTodos(nextTodosSnapshot);
@@ -436,6 +549,7 @@ export function useTodos(): UseTodosResult {
     todos,
     setTodos,
     dataMode,
+    isLoading,
     refetch,
   };
 }
@@ -444,31 +558,37 @@ interface UseTodoGroupsResult {
   groups: TodoGroup[];
   setGroups: (groups: TodoGroup[] | ((prev: TodoGroup[]) => TodoGroup[])) => Promise<void>;
   dataMode: DataMode;
+  isLoading: boolean;
   refetch: () => Promise<void>;
 }
 
 export function useTodoGroups(): UseTodoGroupsResult {
   const { user } = useAuth();
   const [groups, setGroupsState] = useState<TodoGroup[]>([]);
+  const groupsRef = useRef<TodoGroup[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [hasLoaded, setHasLoaded] = useState(false);
+  const loadedSourceRef = useRef<string | null>(null);
 
   const dataMode: DataMode = user ? 'remote' : 'local';
 
   const loadLocalGroups = useCallback(async () => {
+    setIsLoading(true);
     try {
       const stored = localStorage.getItem('todo-groups');
-      setGroupsState(stored ? JSON.parse(stored) : []);
+      const parsed: TodoGroup[] = stored ? JSON.parse(stored) : [];
+      groupsRef.current = parsed;
+      setGroupsState(parsed);
     } catch (error) {
       console.error('Failed to load local todo groups:', error);
+      groupsRef.current = [];
       setGroupsState([]);
     }
     setIsLoading(false);
-    setHasLoaded(true);
   }, []);
 
   const loadRemoteGroups = useCallback(async () => {
     if (!user) return;
+    setIsLoading(true);
     try {
       const { data, error } = await supabase
         .from('todo_groups')
@@ -477,42 +597,46 @@ export function useTodoGroups(): UseTodoGroupsResult {
         .order('created_at', { ascending: false });
 
       if (error) throw error;
-      setGroupsState(
-        (data || []).map((g: any) => ({
-          id: g.id,
-          name: g.name,
-          color: g.color,
-          createdAt: new Date(g.created_at).getTime(),
-          isDefault: !!g.is_default,
-        }))
-      );
+      const loadedGroups: TodoGroup[] = (data || []).map((g: any) => ({
+        id: g.id,
+        name: g.name,
+        color: g.color,
+        createdAt: new Date(g.created_at).getTime(),
+        isDefault: !!g.is_default,
+      }));
+      groupsRef.current = loadedGroups;
+      setGroupsState(loadedGroups);
     } catch (error) {
       console.error('Failed to load remote todo groups:', error);
       toast.error('Failed to load groups from Supabase');
     } finally {
       setIsLoading(false);
-      setHasLoaded(true);
     }
   }, [user]);
 
   useEffect(() => {
-    if (hasLoaded) return;
+    const sourceKey = user?.id ?? 'local';
+    if (loadedSourceRef.current === sourceKey) return;
+    loadedSourceRef.current = sourceKey;
+
     if (dataMode === 'local') {
       loadLocalGroups();
-    } else if (dataMode === 'remote') {
+    } else {
       loadRemoteGroups();
     }
-  }, [user?.id, hasLoaded]);
+  }, [user?.id, dataMode, loadLocalGroups, loadRemoteGroups]);
 
   const setGroups = useCallback(
     async (
       groupsOrUpdater: TodoGroup[] | ((prev: TodoGroup[]) => TodoGroup[])
     ): Promise<void> => {
+      const prevGroups = groupsRef.current;
       const nextGroups =
         typeof groupsOrUpdater === 'function'
-          ? (groupsOrUpdater as (prev: TodoGroup[]) => TodoGroup[])(groups)
+          ? (groupsOrUpdater as (prev: TodoGroup[]) => TodoGroup[])(prevGroups)
           : groupsOrUpdater;
 
+      groupsRef.current = nextGroups;
       setGroupsState(nextGroups);
 
       if (dataMode === 'local') {
@@ -524,15 +648,43 @@ export function useTodoGroups(): UseTodoGroupsResult {
         }
       } else if (dataMode === 'remote' && user) {
         try {
-          for (const group of nextGroups) {
-            const { error } = await supabase.from('todo_groups').upsert({
-              id: group.id,
-              user_id: user.id,
-              name: group.name,
-              color: group.color,
-              created_at: new Date(group.createdAt).toISOString(),
-              is_default: !!group.isDefault,
-            });
+          const prevById = new Map(prevGroups.map(g => [g.id, g]));
+          const nextIds = new Set(nextGroups.map(g => g.id));
+
+          const changedGroups = nextGroups.filter(nextGroup => {
+            const prevGroup = prevById.get(nextGroup.id);
+            return (
+              !prevGroup ||
+              prevGroup.name !== nextGroup.name ||
+              prevGroup.color !== nextGroup.color ||
+              !!prevGroup.isDefault !== !!nextGroup.isDefault
+            );
+          });
+
+          const deletedGroupIds = prevGroups
+            .filter(prevGroup => !nextIds.has(prevGroup.id))
+            .map(g => g.id);
+
+          if (changedGroups.length > 0) {
+            const { error } = await supabase.from('todo_groups').upsert(
+              changedGroups.map(group => ({
+                id: group.id,
+                user_id: user.id,
+                name: group.name,
+                color: group.color,
+                created_at: new Date(group.createdAt).toISOString(),
+                is_default: !!group.isDefault,
+              }))
+            );
+            if (error) throw error;
+          }
+
+          if (deletedGroupIds.length > 0) {
+            const { error } = await supabase
+              .from('todo_groups')
+              .delete()
+              .in('id', deletedGroupIds)
+              .eq('user_id', user.id);
             if (error) throw error;
           }
         } catch (error) {
@@ -541,7 +693,7 @@ export function useTodoGroups(): UseTodoGroupsResult {
         }
       }
     },
-    [groups, dataMode, user]
+    [dataMode, user]
   );
 
   const refetch = useCallback(
@@ -549,7 +701,7 @@ export function useTodoGroups(): UseTodoGroupsResult {
     [dataMode, loadLocalGroups, loadRemoteGroups]
   );
 
-  return { groups, setGroups, dataMode, refetch };
+  return { groups, setGroups, dataMode, isLoading, refetch };
 }
 
 interface UseWorkflowsResult {
@@ -557,19 +709,22 @@ interface UseWorkflowsResult {
   setWorkflows: (workflows: Workflow[] | ((prev: Workflow[]) => Workflow[])) => Promise<void>;
   deleteWorkflow: (id: string) => Promise<void>;
   dataMode: DataMode;
+  isLoading: boolean;
   refetch: () => Promise<void>;
 }
 
 export function useWorkflows(): UseWorkflowsResult {
   const { user } = useAuth();
   const [workflows, setWorkflowsState] = useState<Workflow[]>([]);
+  const workflowsRef = useRef<Workflow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [hasLoaded, setHasLoaded] = useState(false);
+  const loadedSourceRef = useRef<string | null>(null);
 
   const dataMode: DataMode = user ? 'remote' : 'local';
 
   // Load workflows from localStorage
   const loadLocalWorkflows = useCallback(async () => {
+    setIsLoading(true);
     try {
       const stored = localStorage.getItem('workflows-list');
       const summaries = stored ? JSON.parse(stored) : [];
@@ -587,18 +742,20 @@ export function useWorkflows(): UseWorkflowsResult {
         };
       });
       
+      workflowsRef.current = fullWorkflows;
       setWorkflowsState(fullWorkflows);
     } catch (error) {
       console.error('Failed to load local workflows:', error);
+      workflowsRef.current = [];
       setWorkflowsState([]);
     }
     setIsLoading(false);
-    setHasLoaded(true);
   }, []);
 
   // Load workflows from Supabase
   const loadRemoteWorkflows = useCallback(async () => {
     if (!user) return;
+    setIsLoading(true);
     try {
       const { data, error } = await supabase
         .from('workflows')
@@ -608,39 +765,39 @@ export function useWorkflows(): UseWorkflowsResult {
         .order('updated_at', { ascending: false });
 
       if (error) throw error;
-      setWorkflowsState(
-        (data || []).map((workflow: any) => ({
-          id: workflow.id,
-          name: workflow.name,
-          data: workflow.data,
-          createdAt: new Date(workflow.created_at).getTime(),
-          updatedAt: new Date(workflow.updated_at).getTime(),
-          deletedAt: workflow.deleted_at
-            ? new Date(workflow.deleted_at).getTime()
-            : undefined,
-          todos: workflow.todos || [],
-        }))
-      );
+      const loadedWorkflows: Workflow[] = (data || []).map((workflow: any) => ({
+        id: workflow.id,
+        name: workflow.name,
+        data: workflow.data,
+        createdAt: new Date(workflow.created_at).getTime(),
+        updatedAt: new Date(workflow.updated_at).getTime(),
+        deletedAt: workflow.deleted_at
+          ? new Date(workflow.deleted_at).getTime()
+          : undefined,
+        todos: workflow.todos || [],
+      }));
+      workflowsRef.current = loadedWorkflows;
+      setWorkflowsState(loadedWorkflows);
     } catch (error) {
       console.error('Failed to load remote workflows:', error);
       toast.error('Failed to load workflows from Supabase');
     } finally {
       setIsLoading(false);
-      setHasLoaded(true);
     }
   }, [user]);
 
-  // Load workflows on mount and when user changes
+  // Load workflows on mount and whenever the active data source changes
   useEffect(() => {
-    // Only load if we haven't already loaded
-    if (hasLoaded) return;
-    
+    const sourceKey = user?.id ?? 'local';
+    if (loadedSourceRef.current === sourceKey) return;
+    loadedSourceRef.current = sourceKey;
+
     if (dataMode === 'local') {
       loadLocalWorkflows();
-    } else if (dataMode === 'remote') {
+    } else {
       loadRemoteWorkflows();
     }
-  }, [user?.id, hasLoaded]); // Only depend on user.id and hasLoaded to avoid dataMode changes triggering refetch
+  }, [user?.id, dataMode, loadLocalWorkflows, loadRemoteWorkflows]);
 
   // Save local workflows
   const saveLocalWorkflows = useCallback(
@@ -685,33 +842,35 @@ export function useWorkflows(): UseWorkflowsResult {
     [user]
   );
 
-  // Upsert single workflow
-  const upsertSingleWorkflow = useCallback(
-    async (workflow: Workflow): Promise<void> => {
-      console.log('Upserting workflow:', workflow.id, workflow.name);
-      const { error } = await supabase.from('workflows').upsert(workflowToDb(workflow));
-      if (error) {
-        console.error('Error upserting workflow:', error);
-        throw error;
-      }
-    },
-    [workflowToDb]
-  );
-
-  // Save remote workflows
+  // Save remote workflows (only upsert changed workflows)
   const saveRemoteWorkflows = useCallback(
-    async (nextWorkflows: Workflow[]): Promise<void> => {
+    async (prevWorkflows: Workflow[], nextWorkflows: Workflow[]): Promise<void> => {
       if (!user) return;
       try {
-        console.log('Saving workflows to remote:', nextWorkflows.length);
-        await Promise.all(nextWorkflows.map(upsertSingleWorkflow));
-        console.log('All workflows saved successfully');
+        const prevById = new Map(prevWorkflows.map(w => [w.id, w]));
+        const changedWorkflows = nextWorkflows.filter(nextWorkflow => {
+          const prevWorkflow = prevById.get(nextWorkflow.id);
+          return (
+            !prevWorkflow ||
+            prevWorkflow.name !== nextWorkflow.name ||
+            prevWorkflow.updatedAt !== nextWorkflow.updatedAt ||
+            prevWorkflow.deletedAt !== nextWorkflow.deletedAt ||
+            prevWorkflow.data !== nextWorkflow.data
+          );
+        });
+
+        if (changedWorkflows.length === 0) return;
+
+        const { error } = await supabase
+          .from('workflows')
+          .upsert(changedWorkflows.map(workflowToDb));
+        if (error) throw error;
       } catch (error) {
         console.error('Failed to save remote workflows:', error);
         toast.error('Failed to save workflows to Supabase');
       }
     },
-    [user, upsertSingleWorkflow]
+    [user, workflowToDb]
   );
 
   // Save workflows
@@ -719,20 +878,22 @@ export function useWorkflows(): UseWorkflowsResult {
     async (
       workflowsOrUpdater: Workflow[] | ((prev: Workflow[]) => Workflow[])
     ): Promise<void> => {
+      const prevWorkflows = workflowsRef.current;
       const nextWorkflows =
         typeof workflowsOrUpdater === 'function'
-          ? workflowsOrUpdater(workflows)
+          ? workflowsOrUpdater(prevWorkflows)
           : workflowsOrUpdater;
 
+      workflowsRef.current = nextWorkflows;
       setWorkflowsState(nextWorkflows);
 
       if (dataMode === 'local') {
         await saveLocalWorkflows(nextWorkflows);
       } else if (dataMode === 'remote') {
-        await saveRemoteWorkflows(nextWorkflows);
+        await saveRemoteWorkflows(prevWorkflows, nextWorkflows);
       }
     },
-    [workflows, dataMode, saveLocalWorkflows, saveRemoteWorkflows]
+    [dataMode, saveLocalWorkflows, saveRemoteWorkflows]
   );
 
   // Delete local workflow
@@ -775,7 +936,9 @@ export function useWorkflows(): UseWorkflowsResult {
   // Delete workflow (hard delete remotely, remove locally)
   const deleteWorkflow = useCallback(
     async (id: string): Promise<void> => {
-      setWorkflowsState((prev) => (prev || []).filter((w) => w.id !== id));
+      const nextWorkflows = workflowsRef.current.filter((w) => w.id !== id);
+      workflowsRef.current = nextWorkflows;
+      setWorkflowsState(nextWorkflows);
 
       if (dataMode === 'local') {
         await deleteLocalWorkflow(id);
@@ -796,6 +959,7 @@ export function useWorkflows(): UseWorkflowsResult {
     setWorkflows,
     deleteWorkflow,
     dataMode,
+    isLoading,
     refetch,
   };
 }

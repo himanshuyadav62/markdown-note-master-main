@@ -6,7 +6,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Input } from '@/components/ui/input';
 import { TrashIcon, LinkIcon, NoteIcon, TagIcon, XIcon, PlusIcon, FoldersIcon, CalendarBlankIcon, ClockIcon, PencilSimpleIcon, CheckIcon } from '@phosphor-icons/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Todo, TodoGroup } from '@/lib/types';
 
 interface TodoCardProps {
@@ -26,6 +26,12 @@ export function TodoCard({ todo, groups, onToggle, onDelete, onLinkNotes, onView
   const [newTag, setNewTag] = useState('');
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editedTitle, setEditedTitle] = useState(todo.title);
+
+  useEffect(() => {
+    if (!isEditingTitle) {
+      setEditedTitle(todo.title);
+    }
+  }, [todo.title, isEditingTitle]);
   const assignedGroups = groups.filter(g => (todo.groupIds || []).includes(g.id));
   const linkedNoteIds = todo.linkedNoteIds || [];
   const tags = todo.tags || [];
@@ -157,13 +163,15 @@ export function TodoCard({ todo, groups, onToggle, onDelete, onLinkNotes, onView
               >
                 #{tag}
                 <button
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     handleRemoveTag(tag);
                   }}
-                  className="ml-0.5 opacity-0 group-hover/tag:opacity-100 transition-opacity"
+                  aria-label={`Remove tag ${tag}`}
+                  className="ml-0.5 opacity-70 sm:opacity-0 sm:group-hover/tag:opacity-100 focus:opacity-100 transition-opacity"
                 >
-                  <XIcon size={8} />
+                  <XIcon size={8} aria-hidden="true" />
                 </button>
               </Badge>
             ))}
@@ -297,11 +305,9 @@ export function TodoCard({ todo, groups, onToggle, onDelete, onLinkNotes, onView
                   ) : (
                     <div className="space-y-2">
                       {groups.map(group => (
-                        <button
+                        <label
                           key={group.id}
                           className="flex items-center gap-2 p-2 rounded-md hover:bg-muted cursor-pointer transition-colors w-full text-left"
-                          onClick={() => onToggleGroup(group.id)}
-                          type="button"
                         >
                           <Checkbox
                             checked={(todo.groupIds || []).includes(group.id)}
@@ -312,7 +318,7 @@ export function TodoCard({ todo, groups, onToggle, onDelete, onLinkNotes, onView
                             style={{ backgroundColor: group.color }}
                           />
                           <span className="text-sm flex-1">{group.name}</span>
-                        </button>
+                        </label>
                       ))}
                     </div>
                   )}

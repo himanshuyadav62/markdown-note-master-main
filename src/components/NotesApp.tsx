@@ -6,28 +6,20 @@ import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
-import { PlusIcon, MagnifyingGlassIcon, TrashIcon, ArrowCounterClockwiseIcon, NotePencilIcon } from '@phosphor-icons/react';
+import { PlusIcon, MagnifyingGlassIcon, TrashIcon, ArrowCounterClockwiseIcon, NotePencilIcon, SidebarSimpleIcon } from '@phosphor-icons/react';
 import { NoteCard } from '@/components/NoteCard';
 import { RichTextEditor } from '@/components/RichTextEditor';
 import { AttachmentManager } from '@/components/AttachmentManager';
 import { Note, Attachment } from '@/lib/types';
 import { toast } from 'sonner';
-import { useLocalStorage } from '@/hooks/use-local-storage';
 import { Badge } from '@/components/ui/badge';
-import { useAuth } from '@/providers/AuthProvider';
 import { useNotes } from '@/hooks/use-data-sync';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
 
 export function NotesApp() {
-  const { user } = useAuth();
-  const { notes: notesData, setNotes } = useNotes();
+  const { notes: allNotes, setNotes: setAllNotes } = useNotes();
   const navigate = useNavigate();
   const { noteId } = useParams<{ noteId?: string }>();
-  const [notes, setNotesLocal] = useLocalStorage<Note[]>('notes', []);
-  
-  // Use synced data if logged in, otherwise use local storage
-  const allNotes = user ? notesData : notes;
-  const setAllNotes = user ? setNotes : setNotesLocal;
   
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -36,13 +28,14 @@ export function NotesApp() {
   const [editContent, setEditContent] = useState('');
   const [isRecycleBinOpen, setIsRecycleBinOpen] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'pending' | 'saving' | 'error'>('saved');
-  const [isSidebarVisible] = useState(true);
+  const [isSidebarVisible, setIsSidebarVisible] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(320);
   const [attachmentHeight, setAttachmentHeight] = useState(240);
   const isResizing = useRef(false);
   const isResizingAttachment = useRef(false);
-  const contentDebounceTimer = useRef<NodeJS.Timeout | null>(null);
-  const titleDebounceTimer = useRef<NodeJS.Timeout | null>(null);
+  const contentDebounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const titleDebounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingChangesRef = useRef<{ noteId: string; title?: string; content?: string } | null>(null);
 
   // Sync URL with selected note
   useEffect(() => {
@@ -51,27 +44,48 @@ export function NotesApp() {
     }
   }, [noteId]);
 
-  const updateNote = useCallback(async (noteId: string, updates: Partial<Note>) => {
+  const updateNote = useCallback(async (targetNoteId: string, updates: Partial<Note>) => {
     await Promise.resolve(setAllNotes(current =>
       (current || []).map(note =>
-        note.id === noteId ? { ...note, ...updates, updatedAt: Date.now() } : note
+        note.id === targetNoteId ? { ...note, ...updates, updatedAt: Date.now() } : note
       )
     ));
   }, [setAllNotes]);
 
+  const flushPendingSave = useCallback(() => {
+    if (contentDebounceTimer.current) {
+      clearTimeout(contentDebounceTimer.current);
+      contentDebounceTimer.current = null;
+    }
+    if (titleDebounceTimer.current) {
+      clearTimeout(titleDebounceTimer.current);
+      titleDebounceTimer.current = null;
+    }
+    const pending = pendingChangesRef.current;
+    if (!pending) return;
+
+    pendingChangesRef.current = null;
+    const updates: Partial<Note> = {};
+    if (pending.title !== undefined) updates.title = pending.title;
+    if (pending.content !== undefined) updates.content = pending.content;
+
+    if (Object.keys(updates).length > 0) {
+      setSaveStatus('saving');
+      updateNote(pending.noteId, updates)
+        .then(() => setSaveStatus('saved'))
+        .catch(() => setSaveStatus('error'));
+    }
+  }, [updateNote]);
+
   const handleSelectNoteWithNavigation = useCallback((note: Note) => {
-    setAllNotes(current =>
-      (current || []).map(currentNote =>
-        currentNote.id === note.id
-          ? { ...currentNote, updatedAt: Date.now() }
-          : currentNote
-      )
-    );
+    if (selectedNoteId && selectedNoteId !== note.id) {
+      flushPendingSave();
+    }
     setSelectedNoteId(note.id);
     setEditTitle(note.title);
     setEditContent(note.content);
     navigate(`/notes/${note.id}`);
-  }, [navigate, setAllNotes]);
+  }, [navigate, selectedNoteId, flushPendingSave]);
 
   const selectedNote = useMemo(
     () => allNotes?.find(note => note.id === selectedNoteId),
@@ -110,6 +124,7 @@ export function NotesApp() {
   }, [filteredNotes]);
 
   const createNewNote = useCallback(() => {
+    flushPendingSave();
     const newNote: Note = {
       id: uuidv4(),
       title: 'Untitled Note',
@@ -123,7 +138,7 @@ export function NotesApp() {
     setEditContent('');
     navigate(`/notes/${newNote.id}`);
     toast.success('New note created');
-  }, [setAllNotes, navigate]);
+  }, [setAllNotes, navigate, flushPendingSave]);
 
 
   const addAttachments = useCallback((newAttachments: Attachment[]) => {
@@ -193,9 +208,21 @@ export function NotesApp() {
     
     // Set new timer to update after 1.5 seconds
     if (selectedNoteId) {
+      const targetId = selectedNoteId;
+      pendingChangesRef.current = {
+        ...(pendingChangesRef.current?.noteId === targetId ? pendingChangesRef.current : { noteId: targetId }),
+        content,
+      };
       contentDebounceTimer.current = setTimeout(() => {
+        contentDebounceTimer.current = null;
+        if (pendingChangesRef.current?.noteId === targetId) {
+          delete pendingChangesRef.current.content;
+          if (pendingChangesRef.current.title === undefined) {
+            pendingChangesRef.current = null;
+          }
+        }
         setSaveStatus('saving');
-        updateNote(selectedNoteId, { content })
+        updateNote(targetId, { content })
           .then(() => setSaveStatus('saved'))
           .catch(() => setSaveStatus('error'));
       }, 1500);
@@ -214,9 +241,21 @@ export function NotesApp() {
     
     // Set new timer to update after 1.5 seconds
     if (selectedNoteId) {
+      const targetId = selectedNoteId;
+      pendingChangesRef.current = {
+        ...(pendingChangesRef.current?.noteId === targetId ? pendingChangesRef.current : { noteId: targetId }),
+        title,
+      };
       titleDebounceTimer.current = setTimeout(() => {
+        titleDebounceTimer.current = null;
+        if (pendingChangesRef.current?.noteId === targetId) {
+          delete pendingChangesRef.current.title;
+          if (pendingChangesRef.current.content === undefined) {
+            pendingChangesRef.current = null;
+          }
+        }
         setSaveStatus('saving');
-        updateNote(selectedNoteId, { title })
+        updateNote(targetId, { title })
           .then(() => setSaveStatus('saved'))
           .catch(() => setSaveStatus('error'));
       }, 1500);
@@ -224,7 +263,6 @@ export function NotesApp() {
   }, [selectedNoteId, updateNote]);
 
   const handleSelectNote = (note: Note) => {
-    setSaveStatus('saved');
     handleSelectNoteWithNavigation(note);
   };
 
@@ -268,17 +306,12 @@ export function NotesApp() {
     };
   }, [resize, stopResizing]);
 
-  // Cleanup debounce timers on unmount or when note changes
+  // Flush pending debounced edits on unmount or when note changes
   useEffect(() => {
     return () => {
-      if (contentDebounceTimer.current) {
-        clearTimeout(contentDebounceTimer.current);
-      }
-      if (titleDebounceTimer.current) {
-        clearTimeout(titleDebounceTimer.current);
-      }
+      flushPendingSave();
     };
-  }, [selectedNoteId]);
+  }, [selectedNoteId, flushPendingSave]);
 
   return (
     <div className="flex-1 flex overflow-hidden w-full">
@@ -364,7 +397,18 @@ export function NotesApp() {
         <main className="flex-1 flex flex-col bg-background overflow-hidden">
           <div className="border-b border-border px-6 py-4 bg-card/30 shrink-0">
             <div className="flex items-center justify-between">
-              <h1 className="text-2xl font-bold">Notes</h1>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setIsSidebarVisible(prev => !prev)}
+                  aria-label={isSidebarVisible ? 'Hide notes sidebar' : 'Show notes sidebar'}
+                  title={isSidebarVisible ? 'Hide sidebar' : 'Show sidebar'}
+                >
+                  <SidebarSimpleIcon size={20} aria-hidden="true" />
+                </Button>
+                <h1 className="text-2xl font-bold">Notes</h1>
+              </div>
               <div className="flex items-center gap-2">
                 <Sheet open={isRecycleBinOpen} onOpenChange={setIsRecycleBinOpen}>
                   <SheetTrigger asChild>
@@ -466,9 +510,21 @@ export function NotesApp() {
                       placeholder="Note title..."
                       className="text-xl font-semibold border-0 bg-transparent px-2 focus-visible:ring-0 focus-visible:ring-offset-0"
                     />
-                    <Badge variant={saveStatus === 'error' ? 'destructive' : 'secondary'} className="whitespace-nowrap">
-                      {saveStatus === 'saved' ? 'Saved' : saveStatus === 'error' ? 'Save failed' : 'Saving…'}
-                    </Badge>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Badge variant={saveStatus === 'error' ? 'destructive' : 'secondary'} className="whitespace-nowrap">
+                        {saveStatus === 'saved' ? 'Saved' : saveStatus === 'error' ? 'Save failed' : 'Saving…'}
+                      </Badge>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => deleteNote(selectedNoteId)}
+                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                        aria-label="Delete note"
+                        title="Move note to recycle bin"
+                      >
+                        <TrashIcon size={18} aria-hidden="true" />
+                      </Button>
+                    </div>
                 </div>
               </div>
 
